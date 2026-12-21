@@ -1,0 +1,61 @@
+┌──────────────────────────────────────────────────────────────────────┐
+│  QUESTION/                                                           │
+│   USA.csv  (MMDDYYYY)                                                │
+│   IND.csv  (MM/DD/YYYY)                                              │
+│   AUS.xlsx (YYYY-MM-DD + time)                                       │
+│   redemption JSON feed                                               │
+└───────────────────────────┬──────────────────────────────────────────┘
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│  07_parse_sources.py    normalize → canonical pipe |D|…              │
+│  source format read from 06_source_config.sql  (never guess)         │
+└───────────────────────────┬──────────────────────────────────────────┘
+                            │
+              ┌─────────────┴──────────────┐
+              ▼                            ▼
+   ┌──────────────────────┐      ┌────────────────────────┐
+   │ RAW_MEMBER_LANDING   │      │ RAW_REDEMPTION_LANDING │
+   │  (01_ddl.sql)        │      │  (VARIANT, immutable)  │
+   └──────────┬───────────┘      └───────────┬────────────┘
+              ▼                              ▼
+   ┌──────────────────────┐      ┌────────────────────────┐
+   │ STG_MEMBER           │      │ STG_REDEMPTION         │
+   │ 02_staging.sql       │      │ 04_json.sql            │
+   │  • AGE               │      │  LATERAL FLATTEN       │
+   │  • STALE_MEMBER >90d │      └───────────┬────────────┘
+   └──────────┬───────────┘                  │
+              │                              │
+              ▼                              │
+   ┌──────────────────────┐                  │
+   │ 05_validations.sql   │                  │
+   │  DQ_RESULT           │                  │
+   │  bad rows QUARANTINED│                  │
+   └──────────┬───────────┘                  │
+              ▼                              │
+   ┌──────────────────────┐                  │
+   │ 03_transform_country │                  │
+   │  latest wins:        │                  │
+   │  flight↓ enroll↓     │                  │
+   │  load_ts↓ row↓       │                  │
+   └──┬────────┬────────┬─┘                  │
+      ▼        ▼        ▼                    │
+  ┌────────┐ ┌──────┐ ┌────────────────┐     │
+  │MEMBER_ │ │MEMBER│ │MEMBER_TARGET_  │     │
+  │CURRENT │ │_COUN-│ │USA / IND / AUS │     │
+  │(1 row/ │ │TRY_  │ │…               │     │
+  │member) │ │HIST  │ │(per-country)   │     │
+  └───┬────┘ │(move │ └───────┬────────┘     │
+      │      │audit)│         │              │
+      └──────┴───────┴─────────┼──────────────┘
+                               ▼
+                   ┌────────────────────────┐
+                   │ JOIN redemptions ↔     │
+                   │ MEMBER_CURRENT         │
+                   │ on member_id           │
+                   └────────────────────────┘
+
+   ── DQ RESULT ─►  quarantine table (ERROR / WARN)
+      • invalid date 2021-13-13  →  quarantined
+      • duplicate txn_id         →  DQ ERROR
+      • unknown member           →  DQ WARN
